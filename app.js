@@ -1,20 +1,24 @@
-// MeshChat - Serverless WebRTC P2P Chatroom (powered by Trystero v0.20.0)
+// MeshChat v2 - Multi-Mesh Serverless WebRTC P2P Channels
+// Combines MQTT + Nostr + BitTorrent signaling simultaneously with automatic deduplication.
 
-const APP_ID = 'meshchat-serverless-p2p-v1';
+const APP_ID = 'meshchat-multimesh-p2p-v2';
+const DIRECTORY_ROOM_ID = '__meshchat_public_directory__';
 const MAX_FILE_BYTES = 15 * 1024 * 1024; // 15MB
 const MAX_HISTORY = 30;
 
-const STRATEGY_URLS = {
-  mqtt: 'https://esm.sh/trystero@0.20.0/mqtt',
-  nostr: 'https://esm.sh/trystero@0.20.0/nostr',
-  torrent: 'https://esm.sh/trystero@0.20.0/torrent',
-};
+const NETWORKS = [
+  { key: 'mqtt', url: 'https://esm.sh/trystero@0.20.0/mqtt' },
+  { key: 'nostr', url: 'https://esm.sh/trystero@0.20.0/nostr' },
+  { key: 'torrent', url: 'https://esm.sh/trystero@0.20.0/torrent' },
+];
 
-const STRATEGY_LABELS = {
-  mqtt: 'MQTT 节点',
-  nostr: 'Nostr 中继',
-  torrent: 'BitTorrent',
-};
+const DEFAULT_CHANNELS = [
+  { id: 'general', name: '综合大厅', desc: '公共广场 · 随便聊聊', isPublic: true, builtin: true },
+  { id: 'tech', name: '技术交流', desc: '开发、AI、P2P 与开源项目', isPublic: true, builtin: true },
+  { id: 'acg-photo', name: '摄影与二次元', desc: '作品分享、约拍与同好交流', isPublic: true, builtin: true },
+  { id: 'web3', name: '加密与 Web3', desc: '去中心化协议与链上观察', isPublic: true, builtin: true },
+  { id: 'random', name: '摸鱼闲聊', desc: '轻松灌水 · 阅后即焚', isPublic: true, builtin: true },
+];
 
 // ===== DOM Elements =====
 const lobbyView = document.getElementById('lobby-view');
@@ -23,7 +27,6 @@ const joinForm = document.getElementById('join-form');
 const nicknameInput = document.getElementById('nickname-input');
 const roomInput = document.getElementById('room-input');
 const passwordInput = document.getElementById('password-input');
-const strategySelect = document.getElementById('strategy-select');
 const randomRoomBtn = document.getElementById('random-room-btn');
 const joinBtn = document.getElementById('join-btn');
 
@@ -38,22 +41,24 @@ const headerPeersPill = document.getElementById('header-peers-pill');
 const mobilePeerCountEl = document.getElementById('mobile-peer-count');
 
 const statusDot = document.getElementById('status-dot');
-const roomTitleEl = document.getElementById('room-title');
-const headerRoomNameEl = document.getElementById('header-room-name');
-const connectionStatusEl = document.getElementById('connection-status');
-const metaStrategyEl = document.getElementById('meta-strategy');
+const meshPillsEl = document.getElementById('mesh-pills');
 const metaSelfIdEl = document.getElementById('meta-self-id');
-const metaCryptoEl = document.getElementById('meta-crypto');
+const channelListEl = document.getElementById('channel-list');
 const peerCountEl = document.getElementById('peer-count');
 const peerListEl = document.getElementById('peer-list');
 const copyLinkBtn = document.getElementById('copy-link-btn');
 const headerCopyBtn = document.getElementById('header-copy-btn');
 const leaveBtn = document.getElementById('leave-btn');
 
+const headerRoomNameEl = document.getElementById('header-room-name');
+const headerCryptoTagEl = document.getElementById('header-crypto-tag');
+const connectionStatusEl = document.getElementById('connection-status');
+
 const dropZone = document.getElementById('drop-zone');
 const dropOverlay = document.getElementById('drop-overlay');
 const messagesEl = document.getElementById('messages');
 const emptyStateEl = document.getElementById('empty-state');
+const emptyTitleEl = document.getElementById('empty-title');
 const emptyCopyBtn = document.getElementById('empty-copy-btn');
 const emptyNewtabBtn = document.getElementById('empty-newtab-btn');
 
@@ -65,17 +70,136 @@ const fileInput = document.getElementById('file-input');
 const emojiToggleBtn = document.getElementById('emoji-toggle-btn');
 const emojiPopover = document.getElementById('emoji-popover');
 
+// Channel Modal
+const openCreateChannelBtn = document.getElementById('open-create-channel-btn');
+const channelModal = document.getElementById('channel-modal');
+const closeModalBtn = document.getElementById('close-modal-btn');
+const cancelModalBtn = document.getElementById('cancel-modal-btn');
+const createChannelForm = document.getElementById('create-channel-form');
+const newChannelNameInput = document.getElementById('new-channel-name');
+const newChannelDescInput = document.getElementById('new-channel-desc');
+const newChannelPassInput = document.getElementById('new-channel-pass');
+const newChannelPublicInput = document.getElementById('new-channel-public');
+
 const lightbox = document.getElementById('lightbox');
 const lightboxImg = document.getElementById('lightbox-img');
 const toastEl = document.getElementById('toast');
 
-// ===== App State =====
-let room = null;
-let myPeerId = '';
+// ===== Persistent Client Identity =====
+function getOrCreateClientId() {
+  let id = localStorage.getItem('meshchat_client_id');
+  if (!id) {
+    id = 'u_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+    localStorage.setItem('meshchat_client_id', id);
+  }
+  return id;
+}
+
+const myClientId = getOrCreateClientId();
 let myNickname = '';
-let currentRoomId = '';
-let currentStrategy = 'mqtt';
-let hasPassword = false;
+
+// ===== Loaded Signaling Modules Cache =====
+const loadedStrategies = new Map(); // key -> { joinRoom, selfId }
+let strategiesReadyPromise = null;
+
+function setMeshPillState(key, state) {
+  const pill = meshPillsEl?.querySelector(`[data-net="${key}"]`);
+  if (!pill) return;
+  pill.classList.remove('ready', 'failed');
+  if (state) pill.classList.add(state);
+}
+
+async function loadAllStrategies() {
+  if (strategiesReadyPromise) return strategiesReadyPromise;
+  strategiesReadyPromise = Promise.allSettled(
+    NETWORKS.map(async ({ key, url }) => {
+      try {
+        const mod = await import(url);
+        loadedStrategies.set(key, mod);
+        setMeshPillState(key, 'ready');
+      } catch (err) {
+        console.warn(`[MeshChat] Strategy ${key} failed to load:`, err);
+        setMeshPillState(key, 'failed');
+      }
+    })
+  );
+  return strategiesReadyPromise;
+}
+
+// ===== Multi-Mesh Room Wrapper =====
+function createMultiMeshRoom(roomId, password) {
+  const rooms = [];
+  const config = { appId: APP_ID };
+  if (password) config.password = password;
+
+  for (const [netKey, mod] of loadedStrategies.entries()) {
+    try {
+      const r = mod.joinRoom(config, roomId);
+      rooms.push({ netKey, room: r });
+    } catch (err) {
+      console.warn(`[MeshChat] joinRoom failed on ${netKey}:`, err);
+    }
+  }
+
+  return {
+    count: rooms.length,
+    onPeerJoin(cb) {
+      for (const { netKey, room } of rooms) {
+        room.onPeerJoin((peerId) => cb(`${netKey}:${peerId}`, peerId, netKey));
+      }
+    },
+    onPeerLeave(cb) {
+      for (const { netKey, room } of rooms) {
+        room.onPeerLeave((peerId) => cb(`${netKey}:${peerId}`, peerId, netKey));
+      }
+    },
+    makeAction(name) {
+      const bindings = rooms.map(({ netKey, room }) => {
+        const [send, on] = room.makeAction(name);
+        return { netKey, send, on };
+      });
+
+      const sendAll = async (data, targetLinkKey = null, metadata = null) => {
+        const tasks = [];
+        for (const b of bindings) {
+          if (targetLinkKey) {
+            const [tNet, tPeerId] = targetLinkKey.split(':');
+            if (b.netKey === tNet) {
+              tasks.push(b.send(data, tPeerId, metadata));
+            }
+          } else {
+            tasks.push(b.send(data, null, metadata));
+          }
+        }
+        return Promise.allSettled(tasks);
+      };
+
+      const onAll = (cb) => {
+        for (const b of bindings) {
+          b.on((data, peerId, metadata) => cb(data, `${b.netKey}:${peerId}`, metadata, b.netKey));
+        }
+      };
+
+      return [sendAll, onAll];
+    },
+    leave() {
+      for (const { room } of rooms) {
+        try {
+          room.leave();
+        } catch {}
+      }
+      rooms.length = 0;
+    },
+  };
+}
+
+// ===== App State =====
+const channels = new Map(); // channelId -> { id, name, desc, isPublic, password?, builtin? }
+let activeChannelId = 'general';
+let activeChannelPassword = '';
+let activeMesh = null;
+let directoryMesh = null;
+let sendDirectoryAction = null;
 
 let sendProfileAction = null;
 let sendChatAction = null;
@@ -83,15 +207,18 @@ let sendFileAction = null;
 let sendTypingAction = null;
 let sendSyncAction = null;
 
-const peers = new Map(); // peerId -> { name }
+// Multi-mesh deduplicated online users
+const linkToClient = new Map(); // "mqtt:peerId" -> clientId
+const onlineUsers = new Map(); // clientId -> { name, links: Set<string> }
+
 const seenMessageIds = new Set();
-const textHistory = []; // 最近 30 条文字消息用于同步给新成员
-const typingPeers = new Map(); // peerId -> timeoutId
+const textHistory = [];
+const typingUsers = new Map(); // clientId -> timeoutId
 let lastTypingSentAt = 0;
 let toastTimer = null;
 let dragCounter = 0;
 
-// ===== Theme =====
+// ===== Theme & Drawer =====
 function applyTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme);
   localStorage.setItem('meshchat_theme', theme);
@@ -106,7 +233,6 @@ function toggleTheme() {
   applyTheme(cur === 'dark' ? 'light' : 'dark');
 }
 
-// ===== Sidebar (Mobile Drawer) =====
 function openSidebar() {
   sidebar.classList.add('open');
   sidebarBackdrop.classList.remove('hidden');
@@ -126,11 +252,20 @@ function randomNickname() {
 
 function randomRoomCode() {
   const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
-  let out = 'room-';
+  let out = 'ch-';
   for (let i = 0; i < 6; i++) {
     out += chars[Math.floor(Math.random() * chars.length)];
   }
   return out;
+}
+
+function slugifyChannelId(name) {
+  const cleaned = name
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '-')
+    .replace(/[^\u4e00-\u9fa5a-z0-9_-]/g, '');
+  return cleaned || randomRoomCode();
 }
 
 function hashColor(str) {
@@ -143,13 +278,11 @@ function hashColor(str) {
 }
 
 function shortId(id) {
-  if (!id) return '------';
-  return id.slice(0, 8);
+  return id ? id.slice(0, 8) : '------';
 }
 
 function formatTime(ts) {
-  const d = new Date(ts);
-  return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+  return new Date(ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
 }
 
 function formatSize(bytes) {
@@ -174,21 +307,147 @@ function scrollToBottom() {
 }
 
 function hideEmptyState() {
-  if (emptyStateEl) {
-    emptyStateEl.classList.add('hidden');
-  }
+  emptyStateEl?.classList.add('hidden');
+}
+
+// ===== Channel Storage & Directory Sync =====
+function loadSavedChannels() {
+  DEFAULT_CHANNELS.forEach((ch) => channels.set(ch.id, { ...ch }));
+  try {
+    const raw = localStorage.getItem('meshchat_custom_channels');
+    if (raw) {
+      const list = JSON.parse(raw);
+      if (Array.isArray(list)) {
+        for (const ch of list) {
+          if (ch && ch.id && ch.name && !channels.has(ch.id)) {
+            channels.set(ch.id, ch);
+          }
+        }
+      }
+    }
+  } catch {}
+}
+
+function persistCustomChannels() {
+  const custom = Array.from(channels.values())
+    .filter((ch) => !ch.builtin)
+    .map(({ id, name, desc, isPublic, hasPassword }) => ({
+      id,
+      name,
+      desc,
+      isPublic,
+      hasPassword: Boolean(hasPassword),
+    }));
+  localStorage.setItem('meshchat_custom_channels', JSON.stringify(custom.slice(-30)));
+}
+
+function registerChannel(ch, shouldPersist = true) {
+  if (!ch || !ch.id) return;
+  const existing = channels.get(ch.id);
+  channels.set(ch.id, {
+    id: ch.id,
+    name: String(ch.name || ch.id).slice(0, 24),
+    desc: String(ch.desc || '').slice(0, 48),
+    isPublic: ch.isPublic !== false,
+    hasPassword: Boolean(ch.hasPassword || ch.password),
+    builtin: existing?.builtin || Boolean(ch.builtin),
+  });
+  if (shouldPersist) persistCustomChannels();
+  renderChannels();
+}
+
+function startDirectoryMesh() {
+  if (directoryMesh) return;
+  directoryMesh = createMultiMeshRoom(DIRECTORY_ROOM_ID, '');
+  const [sendDir, onDir] = directoryMesh.makeAction('dir');
+  sendDirectoryAction = sendDir;
+
+  directoryMesh.onPeerJoin((linkKey) => {
+    const publicCustom = Array.from(channels.values()).filter((ch) => !ch.builtin && ch.isPublic && !ch.hasPassword);
+    if (publicCustom.length > 0) {
+      sendDir({ channels: publicCustom }, linkKey);
+    }
+  });
+
+  onDir((data) => {
+    if (!data || !Array.isArray(data.channels)) return;
+    let added = 0;
+    for (const ch of data.channels) {
+      if (ch && ch.id && ch.name && ch.isPublic && !ch.hasPassword && !channels.has(ch.id)) {
+        registerChannel({ ...ch, builtin: false }, true);
+        added++;
+      }
+    }
+    if (added > 0) {
+      showToast(`发现了 ${added} 个新的公共频道`);
+    }
+  });
 }
 
 // ===== UI Rendering =====
+function renderChannels() {
+  channelListEl.innerHTML = '';
+  for (const ch of channels.values()) {
+    const li = document.createElement('li');
+    li.className = `channel-item${ch.id === activeChannelId ? ' active' : ''}`;
+
+    const main = document.createElement('div');
+    main.className = 'channel-main';
+
+    const name = document.createElement('div');
+    name.className = 'channel-name';
+    name.textContent = `# ${ch.name}`;
+
+    main.appendChild(name);
+
+    if (ch.desc) {
+      const desc = document.createElement('div');
+      desc.className = 'channel-desc';
+      desc.textContent = ch.desc;
+      main.appendChild(desc);
+    }
+
+    li.appendChild(main);
+
+    if (ch.hasPassword) {
+      const tag = document.createElement('span');
+      tag.className = 'channel-tag';
+      tag.textContent = '🔒';
+      li.appendChild(tag);
+    } else if (!ch.builtin) {
+      const tag = document.createElement('span');
+      tag.className = 'channel-tag';
+      tag.textContent = ch.isPublic ? '公开' : '私密';
+      li.appendChild(tag);
+    }
+
+    li.addEventListener('click', () => {
+      if (ch.id === activeChannelId) {
+        closeSidebar();
+        return;
+      }
+      let pass = '';
+      if (ch.hasPassword) {
+        pass = window.prompt(`频道「${ch.name}」需要加密暗号：`, '') || '';
+      }
+      switchChannel(ch.id, pass);
+      closeSidebar();
+    });
+
+    channelListEl.appendChild(li);
+  }
+}
+
 function renderPeers() {
   peerListEl.innerHTML = '';
 
   const all = [
-    { id: myPeerId, name: `${myNickname}（我）`, isSelf: true },
-    ...Array.from(peers.entries()).map(([id, info]) => ({
-      id,
-      name: info.name || `节点-${shortId(id)}`,
+    { id: myClientId, name: `${myNickname}（我）`, isSelf: true, linkCount: loadedStrategies.size },
+    ...Array.from(onlineUsers.entries()).map(([cid, info]) => ({
+      id: cid,
+      name: info.name || `节点-${shortId(cid)}`,
       isSelf: false,
+      linkCount: info.links.size,
     })),
   ];
 
@@ -214,7 +473,9 @@ function renderPeers() {
 
     const idDiv = document.createElement('div');
     idDiv.className = 'peer-id';
-    idDiv.textContent = `ID: ${shortId(item.id)}`;
+    idDiv.textContent = item.isSelf
+      ? `ID: ${shortId(item.id)} · ${item.linkCount}网就绪`
+      : `ID: ${shortId(item.id)} · ${item.linkCount}路直连`;
 
     infoDiv.appendChild(nameDiv);
     infoDiv.appendChild(idDiv);
@@ -223,13 +484,13 @@ function renderPeers() {
     peerListEl.appendChild(li);
   }
 
-  if (peers.size > 0) {
+  if (onlineUsers.size > 0) {
     statusDot.className = 'status-dot online';
-    connectionStatusEl.textContent = `已与 ${peers.size} 个节点建立 P2P 加密直连`;
+    connectionStatusEl.textContent = `多网融合已连接 · 当前 ${onlineUsers.size + 1} 人在线`;
     hideEmptyState();
   } else {
     statusDot.className = 'status-dot connecting';
-    connectionStatusEl.textContent = '已接入信令网络，等待好友加入同一房间...';
+    connectionStatusEl.textContent = `已接入 ${loadedStrategies.size} 个信令网，等待同频道伙伴直连...`;
   }
 }
 
@@ -248,9 +509,7 @@ function appendTextMessage({ id, text, author, ts, isSelf }) {
   hideEmptyState();
 
   textHistory.push({ id, text, author, ts });
-  if (textHistory.length > MAX_HISTORY) {
-    textHistory.shift();
-  }
+  if (textHistory.length > MAX_HISTORY) textHistory.shift();
 
   const row = document.createElement('div');
   row.className = `msg-row ${isSelf ? 'self' : 'peer'}`;
@@ -355,202 +614,246 @@ function appendFileMessage({ id, blob, name, type, size, author, ts, isSelf }) {
 }
 
 function renderTypingBar() {
-  const names = Array.from(typingPeers.keys()).map((id) => peers.get(id)?.name || `节点-${shortId(id)}`);
+  const names = Array.from(typingUsers.keys()).map((cid) => onlineUsers.get(cid)?.name || `节点-${shortId(cid)}`);
   typingBarEl.textContent = names.length === 0 ? '' : `${names.join('、')} 正在输入...`;
 }
 
-// ===== P2P Core =====
-async function enterRoom({ nickname, roomId, password, strategy }) {
+// ===== Channel Switching (Multi-Mesh Core) =====
+function switchChannel(channelId, password = '') {
+  if (activeMesh) {
+    activeMesh.leave();
+    activeMesh = null;
+  }
+
+  linkToClient.clear();
+  onlineUsers.clear();
+  seenMessageIds.clear();
+  textHistory.length = 0;
+  typingUsers.forEach((t) => clearTimeout(t));
+  typingUsers.clear();
+  renderTypingBar();
+
+  activeChannelId = channelId;
+  activeChannelPassword = password;
+
+  if (!channels.has(channelId)) {
+    registerChannel(
+      {
+        id: channelId,
+        name: channelId,
+        desc: password ? '加密私密频道' : '自定义频道',
+        isPublic: !password,
+        hasPassword: Boolean(password),
+      },
+      true
+    );
+  }
+
+  const chInfo = channels.get(channelId);
+
+  // 重置消息区域
+  Array.from(messagesEl.children).forEach((child) => {
+    if (child !== emptyStateEl) child.remove();
+  });
+  emptyStateEl.classList.remove('hidden');
+  emptyTitleEl.textContent = `# ${chInfo.name} 已上线`;
+
+  headerRoomNameEl.textContent = `# ${chInfo.name}`;
+  headerCryptoTagEl.classList.toggle('hidden', !password);
+  metaSelfIdEl.textContent = shortId(myClientId);
+
+  // 建立多网融合房间
+  activeMesh = createMultiMeshRoom(`ch:${channelId}`, password);
+
+  const [sendProfile, onProfile] = activeMesh.makeAction('profile');
+  const [sendChat, onChat] = activeMesh.makeAction('chat');
+  const [sendFile, onFile] = activeMesh.makeAction('file');
+  const [sendTyping, onTyping] = activeMesh.makeAction('typing');
+  const [sendSync, onSync] = activeMesh.makeAction('sync');
+
+  sendProfileAction = sendProfile;
+  sendChatAction = sendChat;
+  sendFileAction = sendFile;
+  sendTypingAction = sendTyping;
+  sendSyncAction = sendSync;
+
+  activeMesh.onPeerJoin((linkKey) => {
+    sendProfile({ clientId: myClientId, name: myNickname }, linkKey);
+    if (textHistory.length > 0) {
+      sendSync({ history: textHistory }, linkKey);
+    }
+  });
+
+  activeMesh.onPeerLeave((linkKey) => {
+    const cid = linkToClient.get(linkKey);
+    if (!cid) return;
+    linkToClient.delete(linkKey);
+
+    const user = onlineUsers.get(cid);
+    if (!user) return;
+    user.links.delete(linkKey);
+
+    if (user.links.size === 0) {
+      onlineUsers.delete(cid);
+      clearTimeout(typingUsers.get(cid));
+      typingUsers.delete(cid);
+      renderTypingBar();
+      appendSystemMessage(`${user.name} 离开了频道`);
+    }
+    renderPeers();
+  });
+
+  onProfile((data, linkKey) => {
+    const cid = data?.clientId || linkKey;
+    if (cid === myClientId) return; // 忽略自身回环
+
+    const name = String(data?.name || `节点-${shortId(cid)}`).slice(0, 24);
+    linkToClient.set(linkKey, cid);
+
+    const existing = onlineUsers.get(cid);
+    if (!existing) {
+      onlineUsers.set(cid, { name, links: new Set([linkKey]) });
+      appendSystemMessage(`${name} 已通过多网融合直连进入频道`);
+    } else {
+      existing.name = name;
+      existing.links.add(linkKey);
+    }
+    renderPeers();
+  });
+
+  onChat((data, linkKey) => {
+    if (!data || typeof data.text !== 'string') return;
+    const cid = data.clientId || linkToClient.get(linkKey);
+    if (cid === myClientId) return;
+
+    const author = onlineUsers.get(cid)?.name || data.author || `节点-${shortId(cid || linkKey)}`;
+    appendTextMessage({
+      id: data.id || makeMsgId(),
+      text: data.text,
+      author,
+      ts: data.ts || Date.now(),
+      isSelf: false,
+    });
+    if (cid) {
+      clearTimeout(typingUsers.get(cid));
+      typingUsers.delete(cid);
+      renderTypingBar();
+    }
+  });
+
+  onSync((data) => {
+    if (!data || !Array.isArray(data.history)) return;
+    let added = 0;
+    for (const msg of data.history) {
+      if (msg && msg.id && !seenMessageIds.has(msg.id) && typeof msg.text === 'string') {
+        appendTextMessage({
+          id: msg.id,
+          text: msg.text,
+          author: msg.author || '匿名节点',
+          ts: msg.ts || Date.now(),
+          isSelf: false,
+        });
+        added++;
+      }
+    }
+    if (added > 0) {
+      appendSystemMessage(`已从在线节点同步最近 ${added} 条消息`);
+    }
+  });
+
+  onFile((buffer, linkKey, metadata) => {
+    const meta = metadata || {};
+    if (meta.clientId === myClientId) return;
+    const cid = meta.clientId || linkToClient.get(linkKey);
+    const author = onlineUsers.get(cid)?.name || meta.author || `节点-${shortId(cid || linkKey)}`;
+    const blob = new Blob([buffer], { type: meta.type || 'application/octet-stream' });
+
+    appendFileMessage({
+      id: meta.id || makeMsgId(),
+      blob,
+      name: meta.name || 'file',
+      type: meta.type || '',
+      size: meta.size || blob.size,
+      author,
+      ts: meta.ts || Date.now(),
+      isSelf: false,
+    });
+  });
+
+  onTyping((data, linkKey) => {
+    const cid = data?.clientId || linkToClient.get(linkKey);
+    if (!cid || cid === myClientId) return;
+    clearTimeout(typingUsers.get(cid));
+    typingUsers.set(
+      cid,
+      setTimeout(() => {
+        typingUsers.delete(cid);
+        renderTypingBar();
+      }, 2500)
+    );
+    renderTypingBar();
+  });
+
+  window.history.replaceState(null, '', `#channel=${encodeURIComponent(channelId)}`);
+  renderChannels();
+  renderPeers();
+  messageInput.focus();
+}
+
+async function enterWorkspace({ nickname, channelId, password }) {
   joinBtn.disabled = true;
-  const origBtnHtml = joinBtn.innerHTML;
-  joinBtn.textContent = '正在连接去中心化网络...';
+  const origHtml = joinBtn.innerHTML;
+  joinBtn.textContent = '正在融合多路信令网络...';
 
   try {
-    const modUrl = STRATEGY_URLS[strategy] || STRATEGY_URLS.mqtt;
-    const { joinRoom, selfId } = await import(modUrl);
-
-    myPeerId = selfId;
-    myNickname = nickname;
-    currentRoomId = roomId;
-    currentStrategy = strategy;
-    hasPassword = Boolean(password);
-
-    localStorage.setItem('meshchat_nick', nickname);
-
-    const config = { appId: APP_ID };
-    if (password) {
-      config.password = password;
+    await loadAllStrategies();
+    if (loadedStrategies.size === 0) {
+      throw new Error('无法加载任何信令模块，请检查网络连接');
     }
 
-    room = joinRoom(config, roomId);
+    myNickname = nickname;
+    localStorage.setItem('meshchat_nick', nickname);
 
-    const [sendProfile, onProfile] = room.makeAction('profile');
-    const [sendChat, onChat] = room.makeAction('chat');
-    const [sendFile, onFile] = room.makeAction('file');
-    const [sendTyping, onTyping] = room.makeAction('typing');
-    const [sendSync, onSync] = room.makeAction('sync');
-
-    sendProfileAction = sendProfile;
-    sendChatAction = sendChat;
-    sendFileAction = sendFile;
-    sendTypingAction = sendTyping;
-    sendSyncAction = sendSync;
-
-    room.onPeerJoin((peerId) => {
-      if (!peers.has(peerId)) {
-        peers.set(peerId, { name: `节点-${shortId(peerId)}` });
-      }
-      renderPeers();
-
-      sendProfile({ name: myNickname }, peerId);
-      if (textHistory.length > 0) {
-        sendSync({ history: textHistory }, peerId);
-      }
-    });
-
-    room.onPeerLeave((peerId) => {
-      const info = peers.get(peerId);
-      const name = info ? info.name : `节点-${shortId(peerId)}`;
-      peers.delete(peerId);
-      clearTimeout(typingPeers.get(peerId));
-      typingPeers.delete(peerId);
-      renderTypingBar();
-      renderPeers();
-      appendSystemMessage(`${name} 断开了 P2P 连接`);
-    });
-
-    onProfile((data, peerId) => {
-      const prev = peers.get(peerId);
-      const isNewNamed = !prev || prev.name.startsWith('节点-');
-      peers.set(peerId, { name: String(data?.name || `节点-${shortId(peerId)}`).slice(0, 24) });
-      renderPeers();
-      if (isNewNamed) {
-        appendSystemMessage(`${peers.get(peerId).name} 已通过 WebRTC 直连进入房间`);
-      }
-    });
-
-    onChat((data, peerId) => {
-      if (!data || typeof data.text !== 'string') return;
-      const author = peers.get(peerId)?.name || data.author || `节点-${shortId(peerId)}`;
-      appendTextMessage({
-        id: data.id || makeMsgId(),
-        text: data.text,
-        author,
-        ts: data.ts || Date.now(),
-        isSelf: false,
-      });
-      clearTimeout(typingPeers.get(peerId));
-      typingPeers.delete(peerId);
-      renderTypingBar();
-    });
-
-    onSync((data) => {
-      if (!data || !Array.isArray(data.history)) return;
-      let added = 0;
-      for (const msg of data.history) {
-        if (msg && msg.id && !seenMessageIds.has(msg.id) && typeof msg.text === 'string') {
-          appendTextMessage({
-            id: msg.id,
-            text: msg.text,
-            author: msg.author || '匿名节点',
-            ts: msg.ts || Date.now(),
-            isSelf: false,
-          });
-          added++;
-        }
-      }
-      if (added > 0) {
-        appendSystemMessage(`已从在线节点同步最近 ${added} 条历史消息`);
-      }
-    });
-
-    onFile((buffer, peerId, metadata) => {
-      const meta = metadata || {};
-      const blob = new Blob([buffer], { type: meta.type || 'application/octet-stream' });
-      const author = peers.get(peerId)?.name || meta.author || `节点-${shortId(peerId)}`;
-      appendFileMessage({
-        id: meta.id || makeMsgId(),
-        blob,
-        name: meta.name || 'file',
-        type: meta.type || '',
-        size: meta.size || blob.size,
-        author,
-        ts: meta.ts || Date.now(),
-        isSelf: false,
-      });
-    });
-
-    onTyping((_, peerId) => {
-      clearTimeout(typingPeers.get(peerId));
-      typingPeers.set(
-        peerId,
-        setTimeout(() => {
-          typingPeers.delete(peerId);
-          renderTypingBar();
-        }, 2500)
-      );
-      renderTypingBar();
-    });
-
-    // 更新聊天室界面
-    roomTitleEl.textContent = roomId;
-    headerRoomNameEl.textContent = `# ${roomId}`;
-    metaStrategyEl.textContent = STRATEGY_LABELS[strategy] || strategy;
-    metaSelfIdEl.textContent = shortId(myPeerId);
-    metaCryptoEl.textContent = password ? 'DTLS + 暗号加密' : 'WebRTC DTLS';
-
-    // 清空旧消息但保留 emptyState 节点
-    Array.from(messagesEl.children).forEach((child) => {
-      if (child !== emptyStateEl) child.remove();
-    });
-    emptyStateEl.classList.remove('hidden');
-
-    peers.clear();
-    seenMessageIds.clear();
-    textHistory.length = 0;
-    renderPeers();
-
+    startDirectoryMesh();
     lobbyView.classList.add('hidden');
     chatView.classList.remove('hidden');
 
-    window.history.replaceState(
-      null,
-      '',
-      `#room=${encodeURIComponent(roomId)}&net=${encodeURIComponent(strategy)}`
-    );
-
-    messageInput.focus();
+    switchChannel(channelId, password);
   } catch (err) {
     console.error(err);
-    showToast(`连接失败：${err.message || '请尝试切换其他信令网络'}`);
+    showToast(`启动失败：${err.message || '请稍后重试'}`);
   } finally {
     joinBtn.disabled = false;
-    joinBtn.innerHTML = origBtnHtml;
+    joinBtn.innerHTML = origHtml;
   }
 }
 
-function leaveRoom() {
-  if (room) {
-    room.leave();
-    room = null;
+function leaveWorkspace() {
+  if (activeMesh) {
+    activeMesh.leave();
+    activeMesh = null;
   }
-  peers.clear();
-  typingPeers.forEach((t) => clearTimeout(t));
-  typingPeers.clear();
-  renderTypingBar();
+  if (directoryMesh) {
+    directoryMesh.leave();
+    directoryMesh = null;
+    sendDirectoryAction = null;
+  }
+  onlineUsers.clear();
+  linkToClient.clear();
   closeSidebar();
   emojiPopover.classList.add('hidden');
-
   chatView.classList.add('hidden');
   lobbyView.classList.remove('hidden');
 }
 
+// ===== Messaging =====
 function handleSendText() {
   const text = messageInput.value.trim();
-  if (!text || !room || !sendChatAction) return;
+  if (!text || !activeMesh || !sendChatAction) return;
 
   const payload = {
     id: makeMsgId(),
+    clientId: myClientId,
     text,
     author: myNickname,
     ts: Date.now(),
@@ -565,7 +868,7 @@ function handleSendText() {
 }
 
 async function handleSendFile(file) {
-  if (!file || !room || !sendFileAction) return;
+  if (!file || !activeMesh || !sendFileAction) return;
   if (file.size > MAX_FILE_BYTES) {
     showToast(`文件过大，P2P 直传建议控制在 ${formatSize(MAX_FILE_BYTES)} 以内`);
     return;
@@ -573,6 +876,7 @@ async function handleSendFile(file) {
 
   const meta = {
     id: makeMsgId(),
+    clientId: myClientId,
     name: file.name || `image-${Date.now()}.png`,
     type: file.type || 'application/octet-stream',
     size: file.size,
@@ -583,8 +887,8 @@ async function handleSendFile(file) {
   const buffer = await file.arrayBuffer();
   appendFileMessage({ ...meta, blob: file, isSelf: true });
 
-  if (peers.size === 0) {
-    showToast('当前房间暂无其他在线节点，文件仅本地展示');
+  if (onlineUsers.size === 0) {
+    showToast('当前频道暂无其他在线节点，文件仅本地展示');
     return;
   }
 
@@ -601,10 +905,24 @@ async function copyInviteLink() {
   const url = window.location.href;
   try {
     await navigator.clipboard.writeText(url);
-    showToast(hasPassword ? '链接已复制（请另行告知好友房间暗号）' : '邀请链接已复制，发给好友即可直连！');
+    showToast(activeChannelPassword ? '链接已复制（请另行告知好友频道暗号）' : '频道邀请链接已复制，发给好友即可直连！');
   } catch {
     showToast('复制失败，请直接复制浏览器地址栏链接');
   }
+}
+
+// ===== Modal Handlers =====
+function openChannelModal() {
+  newChannelNameInput.value = '';
+  newChannelDescInput.value = '';
+  newChannelPassInput.value = '';
+  newChannelPublicInput.checked = true;
+  channelModal.classList.remove('hidden');
+  newChannelNameInput.focus();
+}
+
+function closeChannelModal() {
+  channelModal.classList.add('hidden');
 }
 
 // ===== Event Listeners =====
@@ -614,19 +932,53 @@ chatThemeBtn.addEventListener('click', toggleTheme);
 joinForm.addEventListener('submit', (e) => {
   e.preventDefault();
   const nickname = nicknameInput.value.trim() || randomNickname();
-  const roomId = roomInput.value.trim();
+  const channelId = slugifyChannelId(roomInput.value.trim() || 'general');
   const password = passwordInput.value;
-  const strategy = strategySelect.value;
-
-  if (!roomId) {
-    showToast('请输入房间号');
-    return;
-  }
-  enterRoom({ nickname, roomId, password, strategy });
+  enterWorkspace({ nickname, channelId, password });
 });
 
 randomRoomBtn.addEventListener('click', () => {
   roomInput.value = randomRoomCode();
+});
+
+openCreateChannelBtn.addEventListener('click', openChannelModal);
+closeModalBtn.addEventListener('click', closeChannelModal);
+cancelModalBtn.addEventListener('click', closeChannelModal);
+channelModal.addEventListener('click', (e) => {
+  if (e.target === channelModal) closeChannelModal();
+});
+
+createChannelForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const name = newChannelNameInput.value.trim();
+  if (!name) return;
+
+  const desc = newChannelDescInput.value.trim() || '社区自建频道';
+  const password = newChannelPassInput.value;
+  const isPublic = newChannelPublicInput.checked && !password;
+  const id = slugifyChannelId(name);
+
+  const chObj = {
+    id,
+    name,
+    desc,
+    isPublic,
+    hasPassword: Boolean(password),
+    builtin: false,
+  };
+
+  registerChannel(chObj, true);
+
+  if (isPublic && sendDirectoryAction) {
+    sendDirectoryAction({ channels: [chObj] });
+    showToast(`公共频道「${name}」已发布并广播到全网在线节点`);
+  } else {
+    showToast(`私密频道「${name}」已创建`);
+  }
+
+  closeChannelModal();
+  closeSidebar();
+  switchChannel(id, password);
 });
 
 sendBtn.addEventListener('click', handleSendText);
@@ -642,13 +994,12 @@ messageInput.addEventListener('input', () => {
   messageInput.style.height = 'auto';
   messageInput.style.height = `${Math.min(messageInput.scrollHeight, 120)}px`;
 
-  if (sendTypingAction && peers.size > 0 && Date.now() - lastTypingSentAt > 1500) {
+  if (sendTypingAction && onlineUsers.size > 0 && Date.now() - lastTypingSentAt > 1500) {
     lastTypingSentAt = Date.now();
-    sendTypingAction(true);
+    sendTypingAction({ clientId: myClientId });
   }
 });
 
-// 粘贴截图发送
 messageInput.addEventListener('paste', (e) => {
   const items = e.clipboardData?.items;
   if (!items) return;
@@ -664,16 +1015,13 @@ messageInput.addEventListener('paste', (e) => {
   }
 });
 
-// 拖拽文件直传
 dropZone.addEventListener('dragenter', (e) => {
   e.preventDefault();
   dragCounter++;
   dropOverlay.classList.remove('hidden');
 });
 
-dropZone.addEventListener('dragover', (e) => {
-  e.preventDefault();
-});
+dropZone.addEventListener('dragover', (e) => e.preventDefault());
 
 dropZone.addEventListener('dragleave', () => {
   dragCounter--;
@@ -699,7 +1047,6 @@ fileInput.addEventListener('change', () => {
   fileInput.value = '';
 });
 
-// 快捷表情
 emojiToggleBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   emojiPopover.classList.toggle('hidden');
@@ -726,7 +1073,7 @@ emptyNewtabBtn.addEventListener('click', () => {
   window.open(window.location.href, '_blank', 'noopener');
 });
 
-leaveBtn.addEventListener('click', leaveRoom);
+leaveBtn.addEventListener('click', leaveWorkspace);
 
 openSidebarBtn.addEventListener('click', openSidebar);
 headerPeersPill.addEventListener('click', openSidebar);
@@ -737,22 +1084,19 @@ lightbox.addEventListener('click', () => lightbox.classList.add('hidden'));
 
 // ===== Init =====
 function initApp() {
-  const savedTheme = localStorage.getItem('meshchat_theme') || 'dark';
-  applyTheme(savedTheme);
-
+  applyTheme(localStorage.getItem('meshchat_theme') || 'dark');
+  loadSavedChannels();
   nicknameInput.value = localStorage.getItem('meshchat_nick') || randomNickname();
 
   const hash = window.location.hash.replace(/^#/, '');
   if (hash) {
     const params = new URLSearchParams(hash);
-    const roomParam = params.get('room');
-    const netParam = params.get('net');
-    if (roomParam) roomInput.value = roomParam;
-    if (netParam && STRATEGY_URLS[netParam]) strategySelect.value = netParam;
+    const chParam = params.get('channel') || params.get('room');
+    if (chParam) roomInput.value = chParam;
   }
 
   if (!roomInput.value) {
-    roomInput.value = 'demo-p2p-room';
+    roomInput.value = 'general';
   }
 }
 
