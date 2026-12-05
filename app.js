@@ -4,7 +4,8 @@
 const APP_ID = 'meshchat-multimesh-p2p-v2';
 const DIRECTORY_ROOM_ID = '__meshchat_public_directory__';
 const MAX_FILE_BYTES = 15 * 1024 * 1024; // 15MB
-const MAX_HISTORY = 30;
+const MAX_HISTORY = 50; // 同步给新节点的条数
+const MAX_LOCAL_CACHE = 200; // 每个频道本地持久化缓存条数
 
 const NETWORKS = [
   { key: 'mqtt', url: 'https://esm.sh/trystero@0.20.0/mqtt' },
@@ -36,13 +37,13 @@ const chatThemeBtn = document.getElementById('chat-theme-btn');
 const sidebar = document.getElementById('sidebar');
 const sidebarBackdrop = document.getElementById('sidebar-backdrop');
 const openSidebarBtn = document.getElementById('open-sidebar-btn');
-const closeSidebarBtn = document.getElementById('close-sidebar-btn');
 const channelSearchInput = document.getElementById('channel-search-input');
 const mobilePeerCountEl = document.getElementById('mobile-peer-count');
 
 const membersDrawer = document.getElementById('members-drawer');
 const toggleMembersBtn = document.getElementById('toggle-members-btn');
 const closeMembersBtn = document.getElementById('close-members-btn');
+const clearCacheBtn = document.getElementById('clear-cache-btn');
 
 const statusDot = document.getElementById('status-dot');
 const meshPillsEl = document.getElementById('mesh-pills');
@@ -240,14 +241,38 @@ function toggleTheme() {
 
 function openSidebar() {
   sidebar.classList.add('open');
-  sidebarBackdrop.classList.remove('hidden');
 }
 
 function closeSidebar() {
   sidebar.classList.remove('open');
-  if (membersDrawer.classList.contains('hidden')) {
-    sidebarBackdrop.classList.add('hidden');
+}
+
+// ===== Local Persistent Chat History Cache =====
+function historyStorageKey(channelId) {
+  return `meshchat_history_${channelId}`;
+}
+
+function loadChannelCache(channelId) {
+  try {
+    const raw = localStorage.getItem(historyStorageKey(channelId));
+    if (!raw) return [];
+    const list = JSON.parse(raw);
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
   }
+}
+
+function saveChannelCache(channelId, list) {
+  try {
+    localStorage.setItem(historyStorageKey(channelId), JSON.stringify(list.slice(-MAX_LOCAL_CACHE)));
+  } catch {
+    // 存储满时静默忽略
+  }
+}
+
+function clearChannelCache(channelId) {
+  localStorage.removeItem(historyStorageKey(channelId));
 }
 
 function toggleMembersDrawer() {
@@ -542,13 +567,16 @@ function appendSystemMessage(text) {
   scrollToBottom();
 }
 
-function appendTextMessage({ id, text, author, ts, isSelf }) {
+function appendTextMessage({ id, text, author, ts, isSelf, clientId }, persist = true) {
   if (seenMessageIds.has(id)) return;
   seenMessageIds.add(id);
   hideEmptyState();
 
-  textHistory.push({ id, text, author, ts });
-  if (textHistory.length > MAX_HISTORY) textHistory.shift();
+  textHistory.push({ id, text, author, ts, clientId: clientId || (isSelf ? myClientId : '') });
+  if (textHistory.length > MAX_LOCAL_CACHE) textHistory.shift();
+  if (persist && activeChannelId) {
+    saveChannelCache(activeChannelId, textHistory);
+  }
 
   const row = document.createElement('div');
   row.className = `msg-row ${isSelf ? 'self' : 'peer'}`;
@@ -707,12 +735,31 @@ function switchChannel(channelId, password = '') {
 
   const chInfo = channels.get(channelId);
 
-  // 重置消息区域
+  // 重置消息区域并加载本机缓存的历史记录
   Array.from(messagesEl.children).forEach((child) => {
     if (child !== emptyStateEl) child.remove();
   });
   emptyStateEl.classList.remove('hidden');
   emptyTitleEl.textContent = `${chInfo.name} · 暂无消息`;
+
+  const cached = loadChannelCache(channelId);
+  if (cached.length > 0) {
+    for (const msg of cached) {
+      if (msg && msg.id && typeof msg.text === 'string') {
+        appendTextMessage(
+          {
+            id: msg.id,
+            text: msg.text,
+            author: msg.author || '匿名节点',
+            ts: msg.ts || Date.now(),
+            isSelf: msg.clientId === myClientId,
+            clientId: msg.clientId || '',
+          },
+          false
+        );
+      }
+    }
+  }
 
   headerAvatarEl.textContent = chInfo.name.slice(0, 1).toUpperCase();
   headerAvatarEl.style.background = hashColor(chInfo.id);
@@ -738,7 +785,7 @@ function switchChannel(channelId, password = '') {
   activeMesh.onPeerJoin((linkKey) => {
     sendProfile({ clientId: myClientId, name: myNickname }, linkKey);
     if (textHistory.length > 0) {
-      sendSync({ history: textHistory }, linkKey);
+      sendSync({ history: textHistory.slice(-MAX_HISTORY) }, linkKey);
     }
   });
 
@@ -791,6 +838,7 @@ function switchChannel(channelId, password = '') {
       author,
       ts: data.ts || Date.now(),
       isSelf: false,
+      clientId: cid || '',
     });
     if (cid) {
       clearTimeout(typingUsers.get(cid));
@@ -809,7 +857,8 @@ function switchChannel(channelId, password = '') {
           text: msg.text,
           author: msg.author || '匿名节点',
           ts: msg.ts || Date.now(),
-          isSelf: false,
+          isSelf: msg.clientId === myClientId,
+          clientId: msg.clientId || '',
         });
         added++;
       }
@@ -1134,13 +1183,21 @@ emptyNewtabBtn.addEventListener('click', () => {
 leaveBtn.addEventListener('click', leaveWorkspace);
 
 openSidebarBtn.addEventListener('click', openSidebar);
-closeSidebarBtn.addEventListener('click', closeSidebar);
 toggleMembersBtn.addEventListener('click', toggleMembersDrawer);
 closeMembersBtn.addEventListener('click', () => {
   membersDrawer.classList.add('hidden');
-  if (!sidebar.classList.contains('open')) {
-    sidebarBackdrop.classList.add('hidden');
-  }
+  sidebarBackdrop.classList.add('hidden');
+});
+clearCacheBtn.addEventListener('click', () => {
+  if (!activeChannelId) return;
+  clearChannelCache(activeChannelId);
+  seenMessageIds.clear();
+  textHistory.length = 0;
+  Array.from(messagesEl.children).forEach((child) => {
+    if (child !== emptyStateEl) child.remove();
+  });
+  emptyStateEl.classList.remove('hidden');
+  showToast('已清空本频道的本地缓存记录');
 });
 sidebarBackdrop.addEventListener('click', closeAllDrawers);
 channelSearchInput.addEventListener('input', renderChannels);

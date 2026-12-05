@@ -2,13 +2,13 @@
 <html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#ffffff" />
   <title>MeshChat · 零服务器 P2P 聊天室</title>
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
-  <!-- ========== 极简清爽登录页（Telegram / 微信风格） ========== -->
+  <!-- ========== 极简清爽登录页 ========== -->
   <div id="lobby-view" class="lobby-wrapper">
     <div class="lobby-card">
       <div class="lobby-top-actions">
@@ -24,7 +24,7 @@
       </div>
 
       <div class="lobby-logo">
-        <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <line x1="22" y1="2" x2="11" y2="13"></line>
           <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
         </svg>
@@ -58,32 +58,49 @@
       </form>
 
       <div class="lobby-footnote">
-        MQTT · Nostr · BitTorrent 自动融合 · 端到端加密 · 离线即焚
+        MQTT · Nostr · BitTorrent 自动融合 · 本地缓存历史
       </div>
     </div>
   </div>
 
-  <!-- ========== 聊天主界面（Telegram / 微信清爽布局） ========== -->
+  <!-- ========== 聊天主界面（PC 分栏 / 移动端原生双页切换） ========== -->
   <div id="chat-view" class="app-shell hidden">
     <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
 
-    <!-- 左侧：会话 / 频道列表 -->
+    <!-- 左侧：频道列表（移动端全屏展示，如同微信/TG首页） -->
     <aside id="sidebar" class="sidebar">
-      <div class="sidebar-top">
+      <div class="sidebar-header-bar">
+        <div class="sidebar-brand">
+          <span class="status-dot connecting" id="status-dot"></span>
+          <span>MeshChat</span>
+        </div>
+        <div class="sidebar-header-actions">
+          <button type="button" id="chat-theme-btn" class="icon-btn" title="切换深色/浅色模式" aria-label="切换主题">
+            <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+            </svg>
+            <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+          </button>
+          <button type="button" id="open-create-channel-btn" class="icon-btn primary-tint" title="新建 / 发布公共频道" aria-label="发布频道">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="12" y1="5" x2="12" y2="19"></line>
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="sidebar-search-wrap">
         <div class="search-box">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="11" cy="11" r="8"></circle>
             <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
           </svg>
           <input id="channel-search-input" type="text" placeholder="搜索频道..." />
         </div>
-        <button type="button" id="open-create-channel-btn" class="icon-btn primary-tint" title="新建 / 发布公共频道" aria-label="发布频道">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="12" y1="5" x2="12" y2="19"></line>
-            <line x1="5" y1="12" x2="19" y2="12"></line>
-          </svg>
-        </button>
-        <button id="close-sidebar-btn" class="icon-btn mobile-only" title="关闭" aria-label="关闭">✕</button>
       </div>
 
       <div class="channels-scroll">
@@ -92,19 +109,18 @@
 
       <div class="sidebar-bottom">
         <div class="mesh-bar" id="mesh-pills" title="多网融合信令状态">
-          <span class="status-dot connecting" id="status-dot"></span>
           <span class="mesh-pill" data-net="mqtt">MQTT</span>
           <span class="mesh-pill" data-net="nostr">Nostr</span>
           <span class="mesh-pill" data-net="torrent">BT</span>
         </div>
         <div class="sidebar-bottom-actions">
           <code id="meta-self-id" title="本机节点 ID">...</code>
-          <button id="leave-btn" class="text-danger-btn" title="退出登录">退出</button>
+          <button id="leave-btn" class="text-danger-btn">退出</button>
         </div>
       </div>
     </aside>
 
-    <!-- 中间：主聊天区 -->
+    <!-- 中间：聊天页 -->
     <main class="chat-main" id="drop-zone">
       <div id="drop-overlay" class="drop-overlay hidden">
         <div class="drop-box">松开鼠标，立即通过 P2P 发送文件</div>
@@ -112,12 +128,13 @@
 
       <header class="chat-header">
         <div class="chat-header-left">
-          <button id="open-sidebar-btn" class="icon-btn mobile-only" title="频道列表" aria-label="频道列表">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <button id="open-sidebar-btn" class="back-btn mobile-only" title="返回频道列表" aria-label="返回频道列表">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="15 18 9 12 15 6"></polyline>
             </svg>
+            <span>频道</span>
           </button>
-          <div class="header-avatar" id="header-avatar">#</div>
+          <div class="header-avatar desktop-only" id="header-avatar">#</div>
           <div class="header-titles">
             <div class="header-room-name">
               <span id="header-room-name">综合大厅</span>
@@ -134,8 +151,8 @@
               <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
             </svg>
           </button>
-          <button id="toggle-members-btn" class="icon-btn members-btn" title="在线成员" aria-label="在线成员">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <button id="toggle-members-btn" class="icon-btn members-btn" title="在线成员与设置" aria-label="在线成员">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
               <circle cx="9" cy="7" r="4"></circle>
               <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
@@ -143,22 +160,13 @@
             </svg>
             <span id="mobile-peer-count" class="member-badge">1</span>
           </button>
-          <button id="chat-theme-btn" class="icon-btn" title="切换深色/浅色模式" aria-label="切换主题">
-            <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="4"></circle>
-              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
-            </svg>
-            <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
-            </svg>
-          </button>
         </div>
       </header>
 
       <section id="messages" class="messages">
         <div id="empty-state" class="empty-state">
           <div class="empty-pill" id="empty-title">暂无消息</div>
-          <p class="empty-hint">消息通过 WebRTC 端到端加密直连，不经过任何服务器</p>
+          <p class="empty-hint">文字消息自动缓存在本机浏览器，刷新不丢失；文件与图片通过 WebRTC 点对点直传。</p>
           <div class="empty-actions">
             <button type="button" id="empty-copy-btn" class="btn-primary small">复制频道链接</button>
             <button type="button" id="empty-newtab-btn" class="btn-secondary small">新标签页自测</button>
@@ -182,15 +190,15 @@
         <button type="button" class="emoji-btn">🚀</button>
       </div>
 
-      <!-- 底部输入栏（微信 / Telegram 经典贴底栏） -->
+      <!-- 底部输入栏 -->
       <footer class="composer-bar">
         <input type="file" id="file-input" class="hidden" />
-        <button type="button" id="attach-btn" class="icon-btn" title="发送图片或文件" aria-label="发送文件">
+        <button type="button" id="attach-btn" class="icon-btn compact" title="发送图片或文件" aria-label="发送文件">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
           </svg>
         </button>
-        <button type="button" id="emoji-toggle-btn" class="icon-btn" title="表情" aria-label="表情">
+        <button type="button" id="emoji-toggle-btn" class="icon-btn compact" title="表情" aria-label="表情">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="10"></circle>
             <path d="M8 14s1.5 2 4 2 4-2 4-2"></path>
@@ -214,7 +222,7 @@
       </footer>
     </main>
 
-    <!-- 右侧：在线成员抽屉（点击顶部成员图标展开，平时保持界面极度清爽） -->
+    <!-- 右侧：在线成员与本地缓存管理 -->
     <aside id="members-drawer" class="members-drawer hidden">
       <div class="drawer-header">
         <span>在线成员 (<span id="peer-count">1</span>)</span>
@@ -225,6 +233,7 @@
       </div>
       <div class="drawer-footer">
         <button id="copy-link-btn" class="btn-secondary full-width small">复制频道邀请链接</button>
+        <button id="clear-cache-btn" class="btn-danger-outline full-width small">清空本频道本地记录</button>
       </div>
     </aside>
   </div>
