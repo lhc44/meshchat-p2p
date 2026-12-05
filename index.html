@@ -108,15 +108,18 @@
       </div>
 
       <div class="sidebar-bottom">
-        <div class="mesh-bar" id="mesh-pills" title="多网融合信令状态">
-          <span class="mesh-pill" data-net="mqtt">MQTT</span>
-          <span class="mesh-pill" data-net="nostr">Nostr</span>
-          <span class="mesh-pill" data-net="torrent">BT</span>
-        </div>
-        <div class="sidebar-bottom-actions">
-          <code id="meta-self-id" title="本机节点 ID">...</code>
-          <button id="leave-btn" class="text-danger-btn">退出</button>
-        </div>
+        <button type="button" id="open-identity-btn" class="identity-trigger" title="点击切换身份或修改昵称">
+          <div class="avatar small-avatar" id="self-avatar">我</div>
+          <div class="identity-meta">
+            <div class="identity-name" id="self-name">昵称</div>
+            <div class="mesh-bar" id="mesh-pills" title="多网融合信令状态">
+              <span class="mesh-pill" data-net="mqtt">MQTT</span>
+              <span class="mesh-pill" data-net="nostr">Nostr</span>
+              <span class="mesh-pill" data-net="torrent">BT</span>
+            </div>
+          </div>
+          <span class="switch-hint">切换</span>
+        </button>
       </div>
     </aside>
 
@@ -267,6 +270,25 @@
           <button type="submit" class="btn-primary">创建</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- ========== 身份管理 / 切换身份弹窗 ========== -->
+  <div id="identity-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>切换身份</h3>
+        <button type="button" id="close-identity-btn" class="icon-btn" aria-label="关闭">✕</button>
+      </div>
+      <div class="identity-section-label">已保存的身份（类似 Telegram 多账号）</div>
+      <ul id="identity-list" class="identity-list"></ul>
+      <form id="add-identity-form" class="add-identity-form">
+        <input id="new-identity-name" type="text" maxlength="24" placeholder="输入新昵称创建新身份..." required />
+        <button type="submit" class="btn-primary small">新建并切换</button>
+      </form>
+      <div class="identity-modal-footer">
+        <button type="button" id="leave-btn" class="btn-danger-outline small full-width">返回登录页</button>
+      </div>
     </div>
   </div>
 

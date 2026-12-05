@@ -47,13 +47,22 @@ const clearCacheBtn = document.getElementById('clear-cache-btn');
 
 const statusDot = document.getElementById('status-dot');
 const meshPillsEl = document.getElementById('mesh-pills');
-const metaSelfIdEl = document.getElementById('meta-self-id');
+const selfAvatarEl = document.getElementById('self-avatar');
+const selfNameEl = document.getElementById('self-name');
+const openIdentityBtn = document.getElementById('open-identity-btn');
 const channelListEl = document.getElementById('channel-list');
 const peerCountEl = document.getElementById('peer-count');
 const peerListEl = document.getElementById('peer-list');
 const copyLinkBtn = document.getElementById('copy-link-btn');
 const headerCopyBtn = document.getElementById('header-copy-btn');
 const leaveBtn = document.getElementById('leave-btn');
+
+// Identity Modal
+const identityModal = document.getElementById('identity-modal');
+const closeIdentityBtn = document.getElementById('close-identity-btn');
+const identityListEl = document.getElementById('identity-list');
+const addIdentityForm = document.getElementById('add-identity-form');
+const newIdentityNameInput = document.getElementById('new-identity-name');
 
 const headerAvatarEl = document.getElementById('header-avatar');
 const headerRoomNameEl = document.getElementById('header-room-name');
@@ -91,18 +100,118 @@ const lightbox = document.getElementById('lightbox');
 const lightboxImg = document.getElementById('lightbox-img');
 const toastEl = document.getElementById('toast');
 
-// ===== Persistent Client Identity =====
-function getOrCreateClientId() {
-  let id = localStorage.getItem('meshchat_client_id');
-  if (!id) {
-    id = 'u_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
-    localStorage.setItem('meshchat_client_id', id);
-  }
-  return id;
+// ===== Multi-Identity Management =====
+const BASE_TITLE = 'MeshChat · 零服务器 P2P 聊天室';
+let identities = [];
+let myClientId = '';
+let myNickname = '';
+
+function makeClientId() {
+  return 'u_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 }
 
-const myClientId = getOrCreateClientId();
-let myNickname = '';
+function saveIdentities() {
+  localStorage.setItem('meshchat_identities', JSON.stringify(identities));
+  localStorage.setItem('meshchat_active_identity', myClientId);
+  localStorage.setItem('meshchat_nick', myNickname);
+}
+
+function loadIdentities() {
+  try {
+    const raw = localStorage.getItem('meshchat_identities');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        identities = parsed.filter((x) => x && x.id && x.name);
+      }
+    }
+  } catch {}
+
+  if (identities.length === 0) {
+    const legacyId = localStorage.getItem('meshchat_client_id') || makeClientId();
+    const legacyName = localStorage.getItem('meshchat_nick') || randomNickname();
+    identities = [{ id: legacyId, name: legacyName }];
+  }
+
+  const savedActiveId = localStorage.getItem('meshchat_active_identity');
+  const active = identities.find((x) => x.id === savedActiveId) || identities[0];
+  myClientId = active.id;
+  myNickname = active.name;
+  saveIdentities();
+}
+
+function updateSelfIdentityUI() {
+  if (selfNameEl) selfNameEl.textContent = myNickname;
+  if (selfAvatarEl) {
+    selfAvatarEl.textContent = myNickname.slice(0, 1).toUpperCase();
+    selfAvatarEl.style.background = hashColor(myClientId);
+  }
+}
+
+function renderIdentityList() {
+  identityListEl.innerHTML = '';
+  for (const item of identities) {
+    const li = document.createElement('li');
+    li.className = `identity-item${item.id === myClientId ? ' active' : ''}`;
+
+    const av = document.createElement('div');
+    av.className = 'avatar small-avatar';
+    av.style.background = hashColor(item.id);
+    av.textContent = item.name.slice(0, 1).toUpperCase();
+
+    const info = document.createElement('div');
+    info.className = 'identity-item-info';
+
+    const nameEl = document.createElement('div');
+    nameEl.className = 'identity-item-name';
+    nameEl.textContent = item.name;
+
+    const idEl = document.createElement('div');
+    idEl.className = 'identity-item-id';
+    idEl.textContent = `ID: ${shortId(item.id)}`;
+
+    info.appendChild(nameEl);
+    info.appendChild(idEl);
+    li.appendChild(av);
+    li.appendChild(info);
+
+    if (item.id === myClientId) {
+      const badge = document.createElement('span');
+      badge.className = 'identity-badge';
+      badge.textContent = '当前';
+      li.appendChild(badge);
+    }
+
+    li.addEventListener('click', () => {
+      if (item.id !== myClientId) {
+        switchIdentity(item.id);
+      }
+      identityModal.classList.add('hidden');
+    });
+
+    identityListEl.appendChild(li);
+  }
+}
+
+function switchIdentity(targetId) {
+  const found = identities.find((x) => x.id === targetId);
+  if (!found) return;
+  myClientId = found.id;
+  myNickname = found.name;
+  saveIdentities();
+  updateSelfIdentityUI();
+  renderIdentityList();
+
+  // 立即向当前频道与全局目录广播新身份
+  if (sendProfileAction) {
+    sendProfileAction({ clientId: myClientId, name: myNickname });
+  }
+  broadcastPresence();
+  rerenderTextHistory();
+  renderPeers();
+  renderChannels();
+  showToast(`已切换身份为：${myNickname}`);
+}
 
 // ===== Loaded Signaling Modules Cache =====
 const loadedStrategies = new Map(); // key -> { joinRoom, selfId }
@@ -206,6 +315,11 @@ let activeChannelPassword = '';
 let activeMesh = null;
 let directoryMesh = null;
 let sendDirectoryAction = null;
+let sendPresenceAction = null;
+
+// Global presence across channels: linkKey -> clientId, clientId -> { channelId, links: Set }
+const dirLinkToClient = new Map();
+const globalPresence = new Map();
 
 let sendProfileAction = null;
 let sendChatAction = null;
@@ -404,16 +518,53 @@ function registerChannel(ch, shouldPersist = true) {
   renderChannels();
 }
 
+function getChannelOnlineCount(channelId) {
+  const activeClients = new Set();
+  if (activeChannelId === channelId) {
+    activeClients.add(myClientId);
+    for (const cid of onlineUsers.keys()) {
+      activeClients.add(cid);
+    }
+  }
+  for (const [cid, info] of globalPresence.entries()) {
+    if (info.channelId === channelId) {
+      activeClients.add(cid);
+    }
+  }
+  return activeClients.size;
+}
+
+function broadcastPresence(targetLinkKey = null) {
+  if (!sendPresenceAction || !activeChannelId) return;
+  sendPresenceAction({ clientId: myClientId, channelId: activeChannelId }, targetLinkKey);
+}
+
 function startDirectoryMesh() {
   if (directoryMesh) return;
   directoryMesh = createMultiMeshRoom(DIRECTORY_ROOM_ID, '');
   const [sendDir, onDir] = directoryMesh.makeAction('dir');
+  const [sendPresence, onPresence] = directoryMesh.makeAction('presence');
   sendDirectoryAction = sendDir;
+  sendPresenceAction = sendPresence;
 
   directoryMesh.onPeerJoin((linkKey) => {
     const publicCustom = Array.from(channels.values()).filter((ch) => !ch.builtin && ch.isPublic && !ch.hasPassword);
     if (publicCustom.length > 0) {
       sendDir({ channels: publicCustom }, linkKey);
+    }
+    broadcastPresence(linkKey);
+  });
+
+  directoryMesh.onPeerLeave((linkKey) => {
+    const cid = dirLinkToClient.get(linkKey);
+    if (!cid) return;
+    dirLinkToClient.delete(linkKey);
+    const info = globalPresence.get(cid);
+    if (!info) return;
+    info.links.delete(linkKey);
+    if (info.links.size === 0) {
+      globalPresence.delete(cid);
+      renderChannels();
     }
   });
 
@@ -429,6 +580,20 @@ function startDirectoryMesh() {
     if (added > 0) {
       showToast(`发现了 ${added} 个新的公共频道`);
     }
+  });
+
+  onPresence((data, linkKey) => {
+    if (!data || !data.clientId || !data.channelId) return;
+    if (data.clientId === myClientId) return;
+    dirLinkToClient.set(linkKey, data.clientId);
+    const existing = globalPresence.get(data.clientId);
+    if (!existing) {
+      globalPresence.set(data.clientId, { channelId: data.channelId, links: new Set([linkKey]) });
+    } else {
+      existing.channelId = data.channelId;
+      existing.links.add(linkKey);
+    }
+    renderChannels();
   });
 }
 
@@ -461,17 +626,36 @@ function renderChannels() {
     name.textContent = ch.name;
     topRow.appendChild(name);
 
+    const rightWrap = document.createElement('div');
+    rightWrap.className = 'channel-right';
+
+    const onlineCnt = getChannelOnlineCount(ch.id);
+    if (onlineCnt > 0) {
+      const pill = document.createElement('span');
+      pill.className = 'channel-online-pill';
+      pill.title = `当前约 ${onlineCnt} 人在线`;
+      const dot = document.createElement('span');
+      dot.className = 'dot';
+      const num = document.createElement('span');
+      num.textContent = String(onlineCnt);
+      pill.appendChild(dot);
+      pill.appendChild(num);
+      rightWrap.appendChild(pill);
+    }
+
     if (ch.hasPassword) {
       const tag = document.createElement('span');
       tag.className = 'channel-tag';
       tag.textContent = '🔒';
-      topRow.appendChild(tag);
+      rightWrap.appendChild(tag);
     } else if (!ch.builtin) {
       const tag = document.createElement('span');
       tag.className = 'channel-tag';
       tag.textContent = ch.isPublic ? '公开' : '私密';
-      topRow.appendChild(tag);
+      rightWrap.appendChild(tag);
     }
+
+    topRow.appendChild(rightWrap);
 
     main.appendChild(topRow);
 
@@ -567,19 +751,32 @@ function appendSystemMessage(text) {
   scrollToBottom();
 }
 
-function appendTextMessage({ id, text, author, ts, isSelf, clientId }, persist = true) {
-  if (seenMessageIds.has(id)) return;
-  seenMessageIds.add(id);
-  hideEmptyState();
-
-  textHistory.push({ id, text, author, ts, clientId: clientId || (isSelf ? myClientId : '') });
-  if (textHistory.length > MAX_LOCAL_CACHE) textHistory.shift();
-  if (persist && activeChannelId) {
-    saveChannelCache(activeChannelId, textHistory);
+function renderTextWithLinks(container, text) {
+  const urlRegex = /(https?:\/\/[^\s<>"']+)/g;
+  let lastIndex = 0;
+  let match;
+  while ((match = urlRegex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      container.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+    }
+    const a = document.createElement('a');
+    a.className = 'msg-link';
+    a.href = match[1];
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.textContent = match[1];
+    container.appendChild(a);
+    lastIndex = urlRegex.lastIndex;
   }
+  if (lastIndex < text.length) {
+    container.appendChild(document.createTextNode(text.slice(lastIndex)));
+  }
+}
 
+function createTextMessageElement({ text, author, ts, isSelf }) {
   const row = document.createElement('div');
   row.className = `msg-row ${isSelf ? 'self' : 'peer'}`;
+  row.dataset.msgType = 'text';
 
   if (!isSelf) {
     const avatar = document.createElement('div');
@@ -601,7 +798,7 @@ function appendTextMessage({ id, text, author, ts, isSelf, clientId }, persist =
   }
 
   const body = document.createElement('div');
-  body.textContent = text;
+  renderTextWithLinks(body, text);
   bubble.appendChild(body);
 
   const footer = document.createElement('div');
@@ -610,8 +807,50 @@ function appendTextMessage({ id, text, author, ts, isSelf, clientId }, persist =
   bubble.appendChild(footer);
 
   row.appendChild(bubble);
-  messagesEl.appendChild(row);
+  return row;
+}
+
+function rerenderTextHistory() {
+  textHistory.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+  Array.from(messagesEl.querySelectorAll('[data-msg-type="text"]')).forEach((el) => el.remove());
+  for (const msg of textHistory) {
+    messagesEl.appendChild(
+      createTextMessageElement({
+        text: msg.text,
+        author: msg.author || '匿名节点',
+        ts: msg.ts || Date.now(),
+        isSelf: msg.clientId === myClientId,
+      })
+    );
+  }
+  if (textHistory.length > 0) hideEmptyState();
   scrollToBottom();
+}
+
+function appendTextMessage({ id, text, author, ts, isSelf, clientId }, persist = true) {
+  if (seenMessageIds.has(id)) return;
+  seenMessageIds.add(id);
+  hideEmptyState();
+
+  const lastTs = textHistory.length > 0 ? textHistory[textHistory.length - 1].ts : 0;
+  const entry = { id, text, author, ts, clientId: clientId || (isSelf ? myClientId : '') };
+  textHistory.push(entry);
+  if (textHistory.length > MAX_LOCAL_CACHE) textHistory.shift();
+
+  if (persist && activeChannelId) {
+    saveChannelCache(activeChannelId, textHistory);
+  }
+
+  if (ts < lastTs) {
+    rerenderTextHistory();
+  } else {
+    messagesEl.appendChild(createTextMessageElement({ text, author, ts, isSelf }));
+    scrollToBottom();
+  }
+
+  if (!isSelf && document.hidden) {
+    document.title = `(新消息) ${BASE_TITLE}`;
+  }
 }
 
 function appendFileMessage({ id, blob, name, type, size, author, ts, isSelf }) {
@@ -765,7 +1004,7 @@ function switchChannel(channelId, password = '') {
   headerAvatarEl.style.background = hashColor(chInfo.id);
   headerRoomNameEl.textContent = chInfo.name;
   headerCryptoTagEl.classList.toggle('hidden', !password);
-  metaSelfIdEl.textContent = shortId(myClientId);
+  localStorage.setItem('meshchat_last_channel', channelId);
 
   // 建立多网融合房间
   activeMesh = createMultiMeshRoom(`ch:${channelId}`, password);
@@ -902,9 +1141,12 @@ function switchChannel(channelId, password = '') {
   });
 
   window.history.replaceState(null, '', `#channel=${encodeURIComponent(channelId)}`);
+  broadcastPresence();
   renderChannels();
   renderPeers();
-  messageInput.focus();
+  if (window.innerWidth > 768) {
+    messageInput.focus();
+  }
 }
 
 async function enterWorkspace({ nickname, channelId, password }) {
@@ -919,7 +1161,15 @@ async function enterWorkspace({ nickname, channelId, password }) {
     }
 
     myNickname = nickname;
-    localStorage.setItem('meshchat_nick', nickname);
+    const activeObj = identities.find((x) => x.id === myClientId);
+    if (activeObj) {
+      activeObj.name = nickname;
+    } else {
+      identities.unshift({ id: myClientId, name: nickname });
+    }
+    saveIdentities();
+    localStorage.setItem('meshchat_auto_login', '1');
+    updateSelfIdentityUI();
 
     startDirectoryMesh();
     lobbyView.classList.add('hidden');
@@ -936,6 +1186,7 @@ async function enterWorkspace({ nickname, channelId, password }) {
 }
 
 function leaveWorkspace() {
+  localStorage.removeItem('meshchat_auto_login');
   if (activeMesh) {
     activeMesh.leave();
     activeMesh = null;
@@ -944,9 +1195,13 @@ function leaveWorkspace() {
     directoryMesh.leave();
     directoryMesh = null;
     sendDirectoryAction = null;
+    sendPresenceAction = null;
   }
   onlineUsers.clear();
   linkToClient.clear();
+  dirLinkToClient.clear();
+  globalPresence.clear();
+  identityModal.classList.add('hidden');
   closeSidebar();
   emojiPopover.classList.add('hidden');
   chatView.classList.add('hidden');
@@ -1182,6 +1437,34 @@ emptyNewtabBtn.addEventListener('click', () => {
 
 leaveBtn.addEventListener('click', leaveWorkspace);
 
+openIdentityBtn.addEventListener('click', () => {
+  renderIdentityList();
+  newIdentityNameInput.value = '';
+  identityModal.classList.remove('hidden');
+});
+
+closeIdentityBtn.addEventListener('click', () => identityModal.classList.add('hidden'));
+identityModal.addEventListener('click', (e) => {
+  if (e.target === identityModal) identityModal.classList.add('hidden');
+});
+
+addIdentityForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const name = newIdentityNameInput.value.trim();
+  if (!name) return;
+  const newId = makeClientId();
+  identities.push({ id: newId, name });
+  newIdentityNameInput.value = '';
+  switchIdentity(newId);
+  identityModal.classList.add('hidden');
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    document.title = BASE_TITLE;
+  }
+});
+
 openSidebarBtn.addEventListener('click', openSidebar);
 toggleMembersBtn.addEventListener('click', toggleMembersDrawer);
 closeMembersBtn.addEventListener('click', () => {
@@ -1207,18 +1490,24 @@ lightbox.addEventListener('click', () => lightbox.classList.add('hidden'));
 // ===== Init =====
 function initApp() {
   applyTheme(localStorage.getItem('meshchat_theme') || 'light');
+  loadIdentities();
   loadSavedChannels();
-  nicknameInput.value = localStorage.getItem('meshchat_nick') || randomNickname();
+  nicknameInput.value = myNickname;
+  updateSelfIdentityUI();
 
+  let targetChannel = localStorage.getItem('meshchat_last_channel') || 'general';
   const hash = window.location.hash.replace(/^#/, '');
   if (hash) {
     const params = new URLSearchParams(hash);
     const chParam = params.get('channel') || params.get('room');
-    if (chParam) roomInput.value = chParam;
+    if (chParam) targetChannel = chParam;
   }
+  roomInput.value = targetChannel;
 
-  if (!roomInput.value) {
-    roomInput.value = 'general';
+  // 刷新自动直达频道免重登
+  const chObj = channels.get(targetChannel);
+  if (localStorage.getItem('meshchat_auto_login') === '1' && !chObj?.hasPassword) {
+    enterWorkspace({ nickname: myNickname, channelId: targetChannel, password: '' });
   }
 }
 
