@@ -37,8 +37,12 @@ const sidebar = document.getElementById('sidebar');
 const sidebarBackdrop = document.getElementById('sidebar-backdrop');
 const openSidebarBtn = document.getElementById('open-sidebar-btn');
 const closeSidebarBtn = document.getElementById('close-sidebar-btn');
-const headerPeersPill = document.getElementById('header-peers-pill');
+const channelSearchInput = document.getElementById('channel-search-input');
 const mobilePeerCountEl = document.getElementById('mobile-peer-count');
+
+const membersDrawer = document.getElementById('members-drawer');
+const toggleMembersBtn = document.getElementById('toggle-members-btn');
+const closeMembersBtn = document.getElementById('close-members-btn');
 
 const statusDot = document.getElementById('status-dot');
 const meshPillsEl = document.getElementById('mesh-pills');
@@ -50,6 +54,7 @@ const copyLinkBtn = document.getElementById('copy-link-btn');
 const headerCopyBtn = document.getElementById('header-copy-btn');
 const leaveBtn = document.getElementById('leave-btn');
 
+const headerAvatarEl = document.getElementById('header-avatar');
 const headerRoomNameEl = document.getElementById('header-room-name');
 const headerCryptoTagEl = document.getElementById('header-crypto-tag');
 const connectionStatusEl = document.getElementById('connection-status');
@@ -224,12 +229,12 @@ function applyTheme(theme) {
   localStorage.setItem('meshchat_theme', theme);
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
-    metaTheme.setAttribute('content', theme === 'light' ? '#f3f6fc' : '#080c14');
+    metaTheme.setAttribute('content', theme === 'dark' ? '#17212b' : '#ffffff');
   }
 }
 
 function toggleTheme() {
-  const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+  const cur = document.documentElement.getAttribute('data-theme') || 'light';
   applyTheme(cur === 'dark' ? 'light' : 'dark');
 }
 
@@ -240,6 +245,24 @@ function openSidebar() {
 
 function closeSidebar() {
   sidebar.classList.remove('open');
+  if (membersDrawer.classList.contains('hidden')) {
+    sidebarBackdrop.classList.add('hidden');
+  }
+}
+
+function toggleMembersDrawer() {
+  const willOpen = membersDrawer.classList.contains('hidden');
+  membersDrawer.classList.toggle('hidden', !willOpen);
+  if (window.innerWidth <= 768) {
+    sidebarBackdrop.classList.toggle('hidden', !willOpen && !sidebar.classList.contains('open'));
+  }
+}
+
+function closeAllDrawers() {
+  sidebar.classList.remove('open');
+  if (window.innerWidth <= 768) {
+    membersDrawer.classList.add('hidden');
+  }
   sidebarBackdrop.classList.add('hidden');
 }
 
@@ -386,19 +409,46 @@ function startDirectoryMesh() {
 
 // ===== UI Rendering =====
 function renderChannels() {
+  const keyword = (channelSearchInput?.value || '').trim().toLowerCase();
   channelListEl.innerHTML = '';
+
   for (const ch of channels.values()) {
+    if (keyword && !ch.name.toLowerCase().includes(keyword) && !ch.id.toLowerCase().includes(keyword)) {
+      continue;
+    }
+
     const li = document.createElement('li');
     li.className = `channel-item${ch.id === activeChannelId ? ' active' : ''}`;
+
+    const avatar = document.createElement('div');
+    avatar.className = 'channel-avatar';
+    avatar.style.background = hashColor(ch.id);
+    avatar.textContent = ch.name.slice(0, 1).toUpperCase();
 
     const main = document.createElement('div');
     main.className = 'channel-main';
 
+    const topRow = document.createElement('div');
+    topRow.className = 'channel-top-row';
+
     const name = document.createElement('div');
     name.className = 'channel-name';
-    name.textContent = `# ${ch.name}`;
+    name.textContent = ch.name;
+    topRow.appendChild(name);
 
-    main.appendChild(name);
+    if (ch.hasPassword) {
+      const tag = document.createElement('span');
+      tag.className = 'channel-tag';
+      tag.textContent = '🔒';
+      topRow.appendChild(tag);
+    } else if (!ch.builtin) {
+      const tag = document.createElement('span');
+      tag.className = 'channel-tag';
+      tag.textContent = ch.isPublic ? '公开' : '私密';
+      topRow.appendChild(tag);
+    }
+
+    main.appendChild(topRow);
 
     if (ch.desc) {
       const desc = document.createElement('div');
@@ -407,19 +457,8 @@ function renderChannels() {
       main.appendChild(desc);
     }
 
+    li.appendChild(avatar);
     li.appendChild(main);
-
-    if (ch.hasPassword) {
-      const tag = document.createElement('span');
-      tag.className = 'channel-tag';
-      tag.textContent = '🔒';
-      li.appendChild(tag);
-    } else if (!ch.builtin) {
-      const tag = document.createElement('span');
-      tag.className = 'channel-tag';
-      tag.textContent = ch.isPublic ? '公开' : '私密';
-      li.appendChild(tag);
-    }
 
     li.addEventListener('click', () => {
       if (ch.id === activeChannelId) {
@@ -514,24 +553,34 @@ function appendTextMessage({ id, text, author, ts, isSelf }) {
   const row = document.createElement('div');
   row.className = `msg-row ${isSelf ? 'self' : 'peer'}`;
 
-  const meta = document.createElement('div');
-  meta.className = 'msg-meta';
-
-  const authorSpan = document.createElement('span');
-  authorSpan.className = 'msg-author';
-  authorSpan.textContent = author;
-
-  const timeSpan = document.createElement('span');
-  timeSpan.textContent = formatTime(ts);
-
-  meta.appendChild(authorSpan);
-  meta.appendChild(timeSpan);
+  if (!isSelf) {
+    const avatar = document.createElement('div');
+    avatar.className = 'msg-avatar';
+    avatar.style.background = hashColor(author);
+    avatar.textContent = author.slice(0, 1).toUpperCase();
+    row.appendChild(avatar);
+  }
 
   const bubble = document.createElement('div');
   bubble.className = 'msg-bubble';
-  bubble.textContent = text;
 
-  row.appendChild(meta);
+  if (!isSelf) {
+    const sender = document.createElement('div');
+    sender.className = 'msg-sender';
+    sender.style.color = hashColor(author);
+    sender.textContent = author;
+    bubble.appendChild(sender);
+  }
+
+  const body = document.createElement('div');
+  body.textContent = text;
+  bubble.appendChild(body);
+
+  const footer = document.createElement('div');
+  footer.className = 'msg-footer';
+  footer.textContent = formatTime(ts);
+  bubble.appendChild(footer);
+
   row.appendChild(bubble);
   messagesEl.appendChild(row);
   scrollToBottom();
@@ -547,21 +596,24 @@ function appendFileMessage({ id, blob, name, type, size, author, ts, isSelf }) {
   const row = document.createElement('div');
   row.className = `msg-row ${isSelf ? 'self' : 'peer'}`;
 
-  const meta = document.createElement('div');
-  meta.className = 'msg-meta';
-
-  const authorSpan = document.createElement('span');
-  authorSpan.className = 'msg-author';
-  authorSpan.textContent = author;
-
-  const timeSpan = document.createElement('span');
-  timeSpan.textContent = formatTime(ts);
-
-  meta.appendChild(authorSpan);
-  meta.appendChild(timeSpan);
+  if (!isSelf) {
+    const avatar = document.createElement('div');
+    avatar.className = 'msg-avatar';
+    avatar.style.background = hashColor(author);
+    avatar.textContent = author.slice(0, 1).toUpperCase();
+    row.appendChild(avatar);
+  }
 
   const bubble = document.createElement('div');
   bubble.className = 'msg-bubble';
+
+  if (!isSelf) {
+    const sender = document.createElement('div');
+    sender.className = 'msg-sender';
+    sender.style.color = hashColor(author);
+    sender.textContent = author;
+    bubble.appendChild(sender);
+  }
 
   if (type && type.startsWith('image/')) {
     const img = document.createElement('img');
@@ -607,7 +659,11 @@ function appendFileMessage({ id, blob, name, type, size, author, ts, isSelf }) {
     bubble.appendChild(card);
   }
 
-  row.appendChild(meta);
+  const footer = document.createElement('div');
+  footer.className = 'msg-footer';
+  footer.textContent = formatTime(ts);
+  bubble.appendChild(footer);
+
   row.appendChild(bubble);
   messagesEl.appendChild(row);
   scrollToBottom();
@@ -656,9 +712,11 @@ function switchChannel(channelId, password = '') {
     if (child !== emptyStateEl) child.remove();
   });
   emptyStateEl.classList.remove('hidden');
-  emptyTitleEl.textContent = `# ${chInfo.name} 已上线`;
+  emptyTitleEl.textContent = `${chInfo.name} · 暂无消息`;
 
-  headerRoomNameEl.textContent = `# ${chInfo.name}`;
+  headerAvatarEl.textContent = chInfo.name.slice(0, 1).toUpperCase();
+  headerAvatarEl.style.background = hashColor(chInfo.id);
+  headerRoomNameEl.textContent = chInfo.name;
   headerCryptoTagEl.classList.toggle('hidden', !password);
   metaSelfIdEl.textContent = shortId(myClientId);
 
@@ -1076,15 +1134,22 @@ emptyNewtabBtn.addEventListener('click', () => {
 leaveBtn.addEventListener('click', leaveWorkspace);
 
 openSidebarBtn.addEventListener('click', openSidebar);
-headerPeersPill.addEventListener('click', openSidebar);
 closeSidebarBtn.addEventListener('click', closeSidebar);
-sidebarBackdrop.addEventListener('click', closeSidebar);
+toggleMembersBtn.addEventListener('click', toggleMembersDrawer);
+closeMembersBtn.addEventListener('click', () => {
+  membersDrawer.classList.add('hidden');
+  if (!sidebar.classList.contains('open')) {
+    sidebarBackdrop.classList.add('hidden');
+  }
+});
+sidebarBackdrop.addEventListener('click', closeAllDrawers);
+channelSearchInput.addEventListener('input', renderChannels);
 
 lightbox.addEventListener('click', () => lightbox.classList.add('hidden'));
 
 // ===== Init =====
 function initApp() {
-  applyTheme(localStorage.getItem('meshchat_theme') || 'dark');
+  applyTheme(localStorage.getItem('meshchat_theme') || 'light');
   loadSavedChannels();
   nicknameInput.value = localStorage.getItem('meshchat_nick') || randomNickname();
 
